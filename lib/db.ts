@@ -103,9 +103,21 @@ export async function insertPartialLead(fields: PartialLeadFields): Promise<numb
   return (rows[0] as { id: number }).id;
 }
 
+// Janela em que o "id" devolvido pela etapa anterior ainda pode ser continuado.
+// Um formulario real leva minutos; 6 horas cobre aba esquecida aberta.
+const JANELA_CONTINUACAO = "6 hours";
+
 // Atualiza uma linha ainda parcial (etapa 2: nome + telefone). So mexe em
 // linhas com completion='partial' - nunca sobrescreve um lead ja finalizado.
-export async function updatePartialLead(id: number, fields: PartialLeadFields): Promise<boolean> {
+// Trava contra sobrescrita (02/12/2026): o "id" vem do navegador e e sequencial,
+// entao qualquer um mandava id=100 e reescrevia o lead #100 (aconteceu: pentest
+// de 31.57.96.187). Agora so continua a linha criada pelo MESMO IP (o
+// x-forwarded-for da Vercel, que o cliente nao forja) e ha pouco tempo. Se nao
+// bater, a rota cria uma linha parcial nova: o lead real nunca se perde.
+export async function updatePartialLead(
+  id: number,
+  fields: PartialLeadFields
+): Promise<boolean> {
   const sql = getSql();
   const rows = await sql`
     UPDATE leads SET
@@ -114,6 +126,8 @@ export async function updatePartialLead(id: number, fields: PartialLeadFields): 
       phone   = COALESCE(${fields.phone ?? null}, phone),
       company = COALESCE(${fields.company ?? null}, company)
     WHERE id = ${id} AND completion = 'partial'
+      AND ip IS NOT DISTINCT FROM ${fields.ip ?? null}
+      AND created_at > now() - ${JANELA_CONTINUACAO}::interval
     RETURNING id
   `;
   return rows.length > 0;
@@ -122,6 +136,10 @@ export async function updatePartialLead(id: number, fields: PartialLeadFields): 
 // Finaliza o lead: se "id" existe (veio das etapas parciais), faz UPDATE
 // completando os campos e virando completion='complete'. Sem id, insere
 // direto como completo (fallback: submit sem ter passado pelas etapas).
+// Mesma trava do updatePartialLead (02/12/2026): antes o UPDATE nao olhava
+// nem o completion, entao um POST com id=<qualquer> reescrevia ate lead
+// COMPLETO de cliente real. Agora so finaliza a propria linha parcial (mesmo
+// IP, dentro da janela); fora disso cai no insert, como ja fazia.
 export async function finalizeLead(id: number | null, lead: NewLead): Promise<number> {
   const sql = getSql();
   if (id !== null) {
@@ -133,7 +151,9 @@ export async function finalizeLead(id: number | null, lead: NewLead): Promise<nu
         utm_campaign = ${lead.utm_campaign}, utm_content = ${lead.utm_content}, utm_term = ${lead.utm_term},
         gclid = ${lead.gclid}, page_url = ${lead.page_url}, referrer = ${lead.referrer},
         user_agent = ${lead.user_agent}, ip = ${lead.ip}, completion = 'complete'
-      WHERE id = ${id}
+      WHERE id = ${id} AND completion = 'partial'
+        AND ip IS NOT DISTINCT FROM ${lead.ip}
+        AND created_at > now() - ${JANELA_CONTINUACAO}::interval
       RETURNING id
     `;
     if (rows.length > 0) return (rows[0] as { id: number }).id;

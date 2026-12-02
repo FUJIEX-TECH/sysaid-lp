@@ -17,6 +17,20 @@ type NotifyLead = {
   form?: string | null;
 };
 
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+// Assunto em uma linha so, sem quebra (evita injetar cabecalho) e curto.
+function umaLinha(s: string): string {
+  return s.replace(/[\r\n\t]+/g, " ").slice(0, 200);
+}
+
 const FORM_LABEL: Record<string, string> = {
   lp: "LP ITSM",
   demo: "site sysaid.com.br · Agende uma demonstração",
@@ -35,8 +49,12 @@ export async function notifyNewLead(lead: NotifyLead): Promise<{ ok: boolean; de
 
   const resend = new Resend(apiKey);
   const origem = FORM_LABEL[lead.form || "lp"] || FORM_LABEL.lp;
+  // Tudo que vem do formulario entra escapado (02/12/2026): antes ia cru pro
+  // HTML do e-mail, e um "<img src=...>" na empresa virava imagem carregada
+  // (o pentest de 02/12 testou exatamente isso; so nao chegou aqui porque
+  // usou page_url do stg, que pula o e-mail).
   const row = (label: string, value: string | null) =>
-    value ? `<tr><td style="padding:4px 12px 4px 0;color:#626262">${label}</td><td style="padding:4px 0;font-weight:600">${value}</td></tr>` : "";
+    value ? `<tr><td style="padding:4px 12px 4px 0;color:#626262">${label}</td><td style="padding:4px 0;font-weight:600">${escapeHtml(value)}</td></tr>` : "";
 
   const html = `
     <div style="font-family:Arial,sans-serif;max-width:520px">
@@ -59,7 +77,7 @@ export async function notifyNewLead(lead: NotifyLead): Promise<{ ok: boolean; de
     const { error } = await resend.emails.send({
       from,
       to: to.split(",").map((s) => s.trim()),
-      subject: `Novo lead ${lead.form && lead.form !== "lp" ? "site" : "ITSM"}: ${lead.name || lead.email}${lead.company ? " — " + lead.company : ""}`,
+      subject: umaLinha(`Novo lead ${lead.form && lead.form !== "lp" ? "site" : "ITSM"}: ${lead.name || lead.email}${lead.company ? " — " + lead.company : ""}`),
       html,
     });
     if (error) return { ok: false, detail: JSON.stringify(error).slice(0, 300) };

@@ -34,7 +34,12 @@ const CSV_COLS: (keyof Lead)[] = [
 
 function toCsv(rows: Lead[]): string {
   const esc = (v: unknown) => {
-    const s = v === null || v === undefined ? "" : String(v);
+    let s = v === null || v === undefined ? "" : String(v);
+    // Campo vindo do formulario que comeca com = + - @ vira formula no Excel
+    // (CSV injection). Prefixo com apostrofo: o Excel mostra o texto, nao executa.
+    // Telefone tipo "+55 11 9..." passa como esta (so digitos e separadores).
+    const formula = /^[=@\t\r]/.test(s) || (/^[+\-]/.test(s) && !/^[+\-][\d\s().-]*$/.test(s));
+    if (formula) s = "'" + s;
     return `"${s.replace(/"/g, '""')}"`;
   };
   const header = CSV_COLS.join(",");
